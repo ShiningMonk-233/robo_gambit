@@ -86,6 +86,12 @@ def parse_and_apply_move(board: np.ndarray, move_str: str) -> np.ndarray:
 # ---------------------------------------------------------
 def play_game(white_engine, black_engine, starting_board: np.ndarray, game_id: int, max_moves=100) -> str:
     """Plays a single game and returns 'W' (White wins), 'B' (Black wins), or 'D' (Draw)."""
+    if hasattr(white_engine, 'GAME_HISTORY'):
+        white_engine.GAME_HISTORY.clear()
+        
+    if hasattr(black_engine, 'GAME_HISTORY'):
+        black_engine.GAME_HISTORY.clear()
+
     board = starting_board.copy()
     history = []
     
