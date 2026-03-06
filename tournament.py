@@ -8,8 +8,8 @@ from datetime import datetime
 # Import the engines
 # For self-play testing, both point to game.py.
 # To benchmark a patch, replace `test` with: import test_engine as test
-import game as base
-import game as test
+import new as base
+import newspeed as test
 
 # ---------------------------------------------------------
 # 1. The Elo Evaluator (Integrated)
@@ -86,12 +86,13 @@ def parse_and_apply_move(board: np.ndarray, move_str: str) -> np.ndarray:
 # ---------------------------------------------------------
 def play_game(white_engine, black_engine, starting_board: np.ndarray, game_id: int, max_moves=100) -> str:
     """Plays a single game and returns 'W' (White wins), 'B' (Black wins), or 'D' (Draw)."""
-    if hasattr(white_engine, 'GAME_HISTORY'):
-        white_engine.GAME_HISTORY.clear()
-        
-    if hasattr(black_engine, 'GAME_HISTORY'):
-        black_engine.GAME_HISTORY.clear()
-
+    # Reset full engine state (GAME_HISTORY, KILLER_MOVES, HISTORY_TABLE) between games.
+    for engine in (white_engine, black_engine):
+        if hasattr(engine, 'reset_game'):
+            engine.reset_game()
+        elif hasattr(engine, 'GAME_HISTORY'):
+            engine.GAME_HISTORY.clear()
+    
     board = starting_board.copy()
     history = []
     
@@ -104,18 +105,21 @@ def play_game(white_engine, black_engine, starting_board: np.ndarray, game_id: i
             return result
 
         # Capture telemetry from the global STATS in game.py
-        # NOTE: Requires a STATS dict to be populated by get_best_move in the engine.
-        move_data = {
+        w_stats = white_engine.STATS
+        history.append({
             "move_num": move_num + 1,
             "side": "White",
             "move": w_move,
             "board_state": board.tolist(),
-            "eval": white_engine.STATS["eval_score"],
-            "depth": white_engine.STATS["depth_reached"],
-            "nodes": white_engine.STATS["nodes"],
-            "time": white_engine.STATS["time_spent"]
-        }
-        history.append(move_data)
+            "eval": w_stats.get("eval_score", 0.0),
+            "depth": w_stats.get("depth_reached", 0),
+            "nodes": w_stats.get("nodes", 0),
+            "nps": w_stats.get("nps", 0),
+            "time_spent": w_stats.get("time_spent", 0.0),
+            "alpha_beta_cutoffs": w_stats.get("cutoffs", 0),
+            "principal_variation": w_stats.get("pv", ""),
+            "terminal_string": w_stats.get("terminal_output", "")
+        })
         board = parse_and_apply_move(board, w_move)
 
         # Black's turn
@@ -126,17 +130,21 @@ def play_game(white_engine, black_engine, starting_board: np.ndarray, game_id: i
             save_game_log(game_id, history, result)
             return result
 
-        move_data = {
+        b_stats = black_engine.STATS
+        history.append({
             "move_num": move_num + 1,
             "side": "Black",
             "move": b_move,
             "board_state": board.tolist(),
-            "eval": black_engine.STATS["eval_score"],
-            "depth": black_engine.STATS["depth_reached"],
-            "nodes": black_engine.STATS["nodes"],
-            "time": black_engine.STATS["time_spent"]
-        }
-        history.append(move_data)
+            "eval": b_stats.get("eval_score", 0.0),
+            "depth": b_stats.get("depth_reached", 0),
+            "nodes": b_stats.get("nodes", 0),
+            "nps": b_stats.get("nps", 0),
+            "time_spent": b_stats.get("time_spent", 0.0),
+            "alpha_beta_cutoffs": b_stats.get("cutoffs", 0),
+            "principal_variation": b_stats.get("pv", ""),
+            "terminal_string": b_stats.get("terminal_output", "")
+        })
         board = parse_and_apply_move(board, b_move)
 
     # If max moves reached without a mate, log and call it a draw
@@ -211,6 +219,100 @@ if __name__ == "__main__":
     [6, 6, 6, 6, 6, 6],
     [8, 9, 7,10, 7, 8]
 ], dtype=int)
+    
+    seed_6 = np.array([
+        [3, 5, 4, 3, 2, 2],  # B, K, Q, B, N, N
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [8, 10, 9, 8, 7, 7]
+    ], dtype=int)
+    
+    seed_7 = np.array([
+        [4, 3, 2, 2, 3, 5],  # Q, B, N, N, B, K
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [9, 8, 7, 7, 8, 10]
+    ], dtype=int)
+    
+    seed_8 = np.array([
+        [2, 2, 3, 5, 4, 3],  # N, N, B, K, Q, B
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [7, 7, 8, 10, 9, 8]
+    ], dtype=int)
+    
+    seed_9 = np.array([
+        [3, 2, 2, 4, 5, 3],  # B, N, N, Q, K, B
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [8, 7, 7, 9, 10, 8]
+    ], dtype=int)
+    
+    seed_10 = np.array([
+        [5, 3, 4, 2, 3, 2],  # K, B, Q, N, B, N
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [10, 8, 9, 7, 8, 7]
+    ], dtype=int)
+
+    seed_11 = np.array([
+        [5, 3, 3, 4, 2, 2],  # K, B, B, Q, N, N
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [10, 8, 8, 9, 7, 7]
+    ], dtype=int)
+    
+    # Seed 12: Bishops clustered on the absolute edge, Queen tucked in the opposite corner.
+    seed_12 = np.array([
+        [3, 3, 2, 5, 2, 4],  # B, B, N, K, N, Q
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [8, 8, 7, 10, 7, 9]
+    ], dtype=int)
+    
+    # Seed 13: Centralized Bishops, Queen on the edge. A very solid, classical-feeling setup.
+    seed_13 = np.array([
+        [4, 2, 3, 3, 5, 2],  # Q, N, B, B, K, N
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [9, 7, 8, 8, 10, 7]
+    ], dtype=int)
+    
+    # Seed 14: Symmetrical edge-clustering. Both Knights near the King, Bishops on the flank.
+    seed_14 = np.array([
+        [2, 5, 2, 4, 3, 3],  # N, K, N, Q, B, B
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [7, 10, 7, 9, 8, 8]
+    ], dtype=int)
+    
+    # Seed 15: Extreme separation. King and Queen on opposite absolute corners.
+    seed_15 = np.array([
+        [5, 3, 2, 2, 3, 4],  # K, B, N, N, B, Q
+        [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+        [6, 6, 6, 6, 6, 6],
+        [10, 8, 7, 7, 8, 9]
+    ], dtype=int)
     
     seeds = [seed_1, seed_2, seed_3, seed_4, seed_5] 
 
