@@ -235,6 +235,16 @@ def _is_attacked(board, kr: int, kc: int, by_white: bool) -> bool:
 
     return False
 
+def is_in_check(board: np.ndarray, checking_white: bool) -> bool:
+    """Returns True if the specified side's King is under attack."""
+    our_king = WHITE_KING if checking_white else BLACK_KING
+    king_pos = next(((r, c) for r in range(6) for c in range(6) if board[r][c] == our_king), None)
+    
+    if not king_pos:
+        return False
+        
+    return _is_attacked(board, king_pos[0], king_pos[1], not checking_white)
+
 def get_all_moves(board, playing_white):
     pseudo = []
     for r in range(6):
