@@ -117,8 +117,7 @@ def play_game(white_engine, black_engine, starting_board: np.ndarray, game_id: i
             "nps": w_stats.get("nps", 0),
             "time_spent": w_stats.get("time_spent", 0.0),
             "alpha_beta_cutoffs": w_stats.get("cutoffs", 0),
-            "principal_variation": w_stats.get("pv", ""),
-            "terminal_string": w_stats.get("terminal_output", "")
+            "principal_variation": w_stats.get("pv", "")
         })
         board = parse_and_apply_move(board, w_move)
 
@@ -142,8 +141,7 @@ def play_game(white_engine, black_engine, starting_board: np.ndarray, game_id: i
             "nps": b_stats.get("nps", 0),
             "time_spent": b_stats.get("time_spent", 0.0),
             "alpha_beta_cutoffs": b_stats.get("cutoffs", 0),
-            "principal_variation": b_stats.get("pv", ""),
-            "terminal_string": b_stats.get("terminal_output", "")
+            "principal_variation": b_stats.get("pv", "")
         })
         board = parse_and_apply_move(board, b_move)
 
