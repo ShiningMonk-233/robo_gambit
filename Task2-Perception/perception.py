@@ -30,6 +30,7 @@ class RoboGambit_Perception:
         self.H_matrix = None
 
         self.board = np.zeros((6, 6), dtype=int)
+        self.last_piece_detections = []
 
         # ARUCO DETECTOR
         self.aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
@@ -88,6 +89,7 @@ class RoboGambit_Perception:
         """
 
         self.board[:] = 0
+        self.last_piece_detections = []
 
         # Preprocess image (Do not modify)
         undistorted_image, gray_image = self.prepare_image(image)
@@ -144,7 +146,15 @@ class RoboGambit_Perception:
 
                 world_x, world_y = self.pixel_to_world(center_x, center_y)
                 if world_x is not None and world_y is not None:
-                    self.place_piece_on_board(marker_id, world_x, world_y)
+                    placement = self.place_piece_on_board(marker_id, world_x, world_y)
+                    if placement is not None:
+                        row, col = placement
+                        self.last_piece_detections.append({
+                            "piece_id": int(marker_id),
+                            "pixel": (float(center_x), float(center_y)),
+                            "world": (float(world_x), float(world_y)),
+                            "cell": (row, col)
+                        })
 
         # Visualization (Do not modify)
         res = cv2.resize(undistorted_image, (1152,648))
@@ -168,17 +178,37 @@ class RoboGambit_Perception:
         board_origin_x = 300
         board_origin_y = 300
         square_size = 100
+        board_margin = 20  # tolerate minor pose noise beyond the nominal boundary
+
+        # Reject pieces that fall completely outside of the playable area
+        if (abs(x_coord) > board_origin_x + board_margin or
+                abs(y_coord) > board_origin_y + board_margin):
+            print(f"Piece {piece_id} ignored: world coordinate ({x_coord:.1f}, {y_coord:.1f}) outside board")
+            return None
 
         # Convert world coordinates to grid column and row
         # Board goes from (300,300) at top-left, decreasing by 100mm per cell
         # x_coord goes from 300 (col 0) to -300 (col 5)
         # y_coord goes from 300 (row 0) to -300 (row 5)
-        col = int((board_origin_x - x_coord) / square_size)
-        row = int((board_origin_y - y_coord) / square_size)
+        epsilon = 1e-6  # avoid mapping exact boundary values to an out-of-range index
+        col_float = (board_origin_x - x_coord) / square_size
+        row_float = (board_origin_y - y_coord) / square_size
+        col_float = np.clip(col_float, 0.0, 6.0 - epsilon)
+        row_float = np.clip(row_float, 0.0, 6.0 - epsilon)
 
-        # Clamp to valid board range
-        if 0 <= row < 6 and 0 <= col < 6:
-            self.board[row][col] = piece_id
+        col = int(math.floor(col_float))
+        row = int(math.floor(row_float))
+
+        if not (0 <= row < 6 and 0 <= col < 6):
+            print(f"Piece {piece_id} could not be placed: mapped cell ({row},{col}) is invalid")
+            return None
+
+        existing_piece = self.board[row][col]
+        if existing_piece not in (0, piece_id):
+            print(f"Warning: overwriting cell ({row},{col}) containing piece {existing_piece} with {piece_id}")
+
+        self.board[row][col] = piece_id
+        return row, col
 
 
     # DO NOT MODIFY THIS FUNCTION
