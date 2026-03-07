@@ -60,9 +60,20 @@ class RoboGambit_Perception:
         3. Return transformed world coordinates.
         """
 
-        # Write your code here
+        if self.H_matrix is None:
+            print("Homography matrix not computed yet!")
+            return None, None
 
-        return None, None
+        # Format pixel as (1, 1, 2) array for perspectiveTransform
+        pixel_point = np.array([[[pixel_x, pixel_y]]], dtype=np.float32)
+
+        # Apply homography to get world coordinates
+        world_point = cv2.perspectiveTransform(pixel_point, self.H_matrix)
+
+        world_x = world_point[0][0][0]
+        world_y = world_point[0][0][1]
+
+        return world_x, world_y
 
 
     # PARTICIPANTS MODIFY THIS FUNCTION
@@ -81,34 +92,59 @@ class RoboGambit_Perception:
         # Preprocess image (Do not modify)
         undistorted_image, gray_image = self.prepare_image(image)
 
-        # TODO: Detect ArUco markers (uncomment or write your own code)
+        # Step 1: Detect ArUco markers
+        corners, ids, rejected = self.detector.detectMarkers(gray_image)
+        if ids is None:
+            print("No markers detected!")
+            res = cv2.resize(undistorted_image, (1152, 648))
+            cv2.imshow("Detected Markers", res)
+            self.visualize_board()
+            return
 
-        # corners, ids, rejected = self.detector.detectMarkers(gray_image)
-        # if ids is not None:
-        #     cv2.aruco.drawDetectedMarkers(undistorted_image,corners,ids)
+        cv2.aruco.drawDetectedMarkers(undistorted_image, corners, ids)
 
+        # Step 2: Extract corner marker pixels (IDs 21-24)
+        self.corner_pixels = {}
+        for i, marker_id in enumerate(ids.flatten()):
+            if marker_id in self.corner_world:
+                # Compute center pixel of the marker
+                marker_corners = corners[i][0]  # shape (4, 2)
+                center_x = np.mean(marker_corners[:, 0])
+                center_y = np.mean(marker_corners[:, 1])
+                self.corner_pixels[marker_id] = (center_x, center_y)
 
-        # TODO: Extract corner marker pixels
+        # Step 3: Build pixel and world coordinate matrices
+        self.pixel_matrix = []
+        self.world_matrix = []
+        for marker_id in sorted(self.corner_pixels.keys()):
+            px, py = self.corner_pixels[marker_id]
+            wx, wy = self.corner_world[marker_id]
+            self.pixel_matrix.append([px, py])
+            self.world_matrix.append([wx, wy])
 
-        # Identify markers with IDs 21–24
-        # Store their pixel centers
+        pixel_pts = np.array(self.pixel_matrix, dtype=np.float32)
+        world_pts = np.array(self.world_matrix, dtype=np.float32)
 
-        # TODO: Build pixel and world matrices
+        # Step 4: Compute homography matrix
+        if len(pixel_pts) >= 4:
+            self.H_matrix, status = cv2.findHomography(pixel_pts, world_pts)
+        else:
+            print(f"Not enough corner markers detected ({len(pixel_pts)}/4)")
+            res = cv2.resize(undistorted_image, (1152, 648))
+            cv2.imshow("Detected Markers", res)
+            self.visualize_board()
+            return
 
-        # Use detected corner markers and
-        # known world coordinates
+        # Step 5: Convert piece markers (IDs 1-10) to world coordinates
+        for i, marker_id in enumerate(ids.flatten()):
+            if 1 <= marker_id <= 10:
+                marker_corners = corners[i][0]  # shape (4, 2)
+                center_x = np.mean(marker_corners[:, 0])
+                center_y = np.mean(marker_corners[:, 1])
 
-        # TODO: Compute homography matrix
-
-        # Use:
-        # cv2.findHomography()
-
-        # TODO: Convert piece markers to world coordinates
-
-        # For each marker with ID 1–10:
-        # 1. Compute center pixel
-        # 2. Convert to world using pixel_to_world()
-        # 3. Call place_piece_on_board()
+                world_x, world_y = self.pixel_to_world(center_x, center_y)
+                if world_x is not None and world_y is not None:
+                    self.place_piece_on_board(marker_id, world_x, world_y)
 
         # Visualization (Do not modify)
         res = cv2.resize(undistorted_image, (1152,648))
@@ -129,9 +165,20 @@ class RoboGambit_Perception:
         square size = 100mm
         """
 
-        # Write your code here
+        board_origin_x = 300
+        board_origin_y = 300
+        square_size = 100
 
-        pass
+        # Convert world coordinates to grid column and row
+        # Board goes from (300,300) at top-left, decreasing by 100mm per cell
+        # x_coord goes from 300 (col 0) to -300 (col 5)
+        # y_coord goes from 300 (row 0) to -300 (row 5)
+        col = int((board_origin_x - x_coord) / square_size)
+        row = int((board_origin_y - y_coord) / square_size)
+
+        # Clamp to valid board range
+        if 0 <= row < 6 and 0 <= col < 6:
+            self.board[row][col] = piece_id
 
 
     # DO NOT MODIFY THIS FUNCTION
