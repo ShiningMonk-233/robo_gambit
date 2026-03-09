@@ -59,7 +59,7 @@ FILE_TO_COL = {v: k for k, v in COL_TO_FILE.items()}
 LMR_MIN_MOVE_INDEX = 4   
 LMR_MIN_DEPTH      = 3   
 
-NMP_MIN_DEPTH       = 3      
+NMP_MIN_DEPTH       = 4      
 NMP_BASE_R          = 2
 NMP_ADAPTIVE        = True   
 NMP_MARGIN          = 60    
