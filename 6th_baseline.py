@@ -298,8 +298,10 @@ def get_pst_value(p, r, c):
 
 def evaluate(board):
     score = 0.0
-    wq_missing = -1
-    bq_missing = -1
+    
+    # Fast, O(1) check for Graveyard Queen scaling
+    wq_missing = 1 if WHITE_QUEEN not in board else 0
+    bq_missing = 1 if BLACK_QUEEN not in board else 0
 
     for r in range(6):
         for c in range(6):
@@ -315,18 +317,15 @@ def evaluate(board):
                         if board[rr][c] == BLACK_PAWN: passed = False; break
                     if passed:
                         if r < 5 and board[r+1][c] in BLACK_PIECES: m_score -= 40
-                        if r == 4:
-                            if wq_missing == -1: wq_missing = 1 if sum(1 for rr2 in range(6) for cc2 in range(6) if board[rr2][cc2] == WHITE_QUEEN) == 0 else 0
-                            if wq_missing == 1: m_score += 120
+                        if r == 4 and wq_missing == 1: m_score += 120
+                        
                 elif p == BLACK_PAWN:
                     passed = True
                     for rr in range(r-1, -1, -1):
                         if board[rr][c] == WHITE_PAWN: passed = False; break
                     if passed:
                         if r > 0 and board[r-1][c] in WHITE_PIECES: m_score += 40
-                        if r == 1:
-                            if bq_missing == -1: bq_missing = 1 if sum(1 for rr2 in range(6) for cc2 in range(6) if board[rr2][cc2] == BLACK_QUEEN) == 0 else 0
-                            if bq_missing == 1: m_score -= 120
+                        if r == 1 and bq_missing == 1: m_score -= 120
 
                 score += (m_score - pst) if is_black(p) else (m_score + pst)
     return score
@@ -346,24 +345,75 @@ def _nmp_is_safe(board: np.ndarray, playing_white: bool, alpha: float, beta: flo
     return static >= beta + NMP_MARGIN if playing_white else static <= alpha - NMP_MARGIN
 
 def static_exchange_evaluation(board, sr, sc, dr, dc):
+    """
+    Fast Ray-Casting SEE. 
+    Stands on (dr, dc) and looks outward to count attackers/defenders
+    without calling the expensive move generator.
+    """
     piece_captured = board[dr][dc]
-    if piece_captured == EMPTY: return 0
-    attackers, defenders = [], []
-    for r in range(6):
-        for c in range(6):
+    if piece_captured == EMPTY: 
+        return 0
+        
+    piece_moved = board[sr][sc]
+    is_w = is_white(piece_moved)
+    
+    enemies = 0
+    allies = -1  # Start at -1 to exclude the piece making the initial capture
+    
+    def tally(p):
+        nonlocal enemies, allies
+        if is_white(p) == is_w: allies += 1
+        else: enemies += 1
+
+    # Orthogonal (Queens)
+    for r_dir, c_dir in _ORTHO:
+        r, c = dr + r_dir, dc + c_dir
+        while in_bounds(r, c):
             p = board[r][c]
-            if p == EMPTY: continue
-            if is_white(p) != is_white(piece_captured):
-                gen = MOVE_GENERATORS.get(p)
-                if gen:
-                    for m in gen(board, r, c, p):
-                        if m[3] == dr and m[4] == dc: attackers.append(abs(PIECE_VALUES.get(p, 0)))
-            else:
-                gen = MOVE_GENERATORS.get(p)
-                if gen:
-                    for m in gen(board, r, c, p):
-                        if m[3] == dr and m[4] == dc: defenders.append(abs(PIECE_VALUES.get(p, 0)))
-    if len(defenders) > len(attackers): return -abs(PIECE_VALUES[piece_captured])
+            if p != EMPTY:
+                if p in {WHITE_QUEEN, BLACK_QUEEN}: tally(p)
+                break
+            r += r_dir; c += c_dir
+            
+    # Diagonal (Bishops & Queens)
+    for r_dir, c_dir in _DIAG:
+        r, c = dr + r_dir, dc + c_dir
+        while in_bounds(r, c):
+            p = board[r][c]
+            if p != EMPTY:
+                if p in {WHITE_BISHOP, BLACK_BISHOP, WHITE_QUEEN, BLACK_QUEEN}: tally(p)
+                break
+            r += r_dir; c += c_dir
+
+    # Knights
+    for r_dir, c_dir in _KNIGHT_JUMPS:
+        r, c = dr + r_dir, dc + c_dir
+        if in_bounds(r, c):
+            p = board[r][c]
+            if p in {WHITE_KNIGHT, BLACK_KNIGHT}: tally(p)
+
+    # Pawns (White attacks from dr-1, Black attacks from dr+1)
+    for c_dir in [-1, 1]:
+        if in_bounds(dr - 1, dc + c_dir):
+            p = board[dr - 1][dc + c_dir]
+            if p == WHITE_PAWN: tally(p)
+        if in_bounds(dr + 1, dc + c_dir):
+            p = board[dr + 1][dc + c_dir]
+            if p == BLACK_PAWN: tally(p)
+            
+    # Kings
+    for r_dir in [-1, 0, 1]:
+        for c_dir in [-1, 0, 1]:
+            if r_dir == 0 and c_dir == 0: continue
+            r, c = dr + r_dir, dc + c_dir
+            if in_bounds(r, c):
+                p = board[r][c]
+                if p in {WHITE_KING, BLACK_KING}: tally(p)
+
+    # If the opponent has more attackers than you have defenders, it's a losing trade.
+    if enemies > allies:
+        return -abs(PIECE_VALUES[piece_captured])
+        
     return abs(PIECE_VALUES[piece_captured])
 
 def score_move_for_ordering(move, board, ply, tt_move=None):
@@ -524,14 +574,18 @@ def get_best_move(board: np.ndarray, playing_white: bool = True) -> Optional[str
         TRANSPOSITION_TABLE_NEW.clear()
 
     TIME_LIMIT = 2.0
-    start_t    = time.time()
+    
+    start_t = time.time()
     STATS.update({"nodes": 0, "cutoffs": 0, "nmp_cutoffs": 0, "lmr_reductions": 0, "lmr_researches": 0})
     KILLER_MOVES = [[None, None] for _ in range(64)]
 
-    legal_moves = get_all_moves(board, playing_white)
+    # CRITICAL FIX: Clone the board ONCE per turn. 
+    # If TimeoutError destroys the state stack, the real game board remains completely untouched.
+    search_board = board.copy()
+
+    legal_moves = get_all_moves(search_board, playing_white)
     if not legal_moves: return None
 
-    # T2: Instant Return
     if len(legal_moves) == 1:
         STATS["time_spent"] = time.time() - start_t
         STATS["depth_reached"] = 1
@@ -542,7 +596,7 @@ def get_best_move(board: np.ndarray, playing_white: bool = True) -> Optional[str
 
     for d in range(1, 15):
         try:
-            legal_moves.sort(key=lambda m: score_move_for_ordering(m, board, 0), reverse=True)
+            legal_moves.sort(key=lambda m: score_move_for_ordering(m, search_board, 0), reverse=True)
             t_best_m = None
             t_best_v = -float('inf') if playing_white else float('inf')
             loop_alpha, loop_beta = -float('inf'), float('inf')
@@ -550,9 +604,9 @@ def get_best_move(board: np.ndarray, playing_white: bool = True) -> Optional[str
             for m in legal_moves:
                 if time.time() - start_t > TIME_LIMIT * 0.90: raise TimeoutError
                 
-                captured = make_move(board, m)
-                val = minimax(board, d - 1, loop_alpha, loop_beta, not playing_white, 1, start_t, TIME_LIMIT * 0.90, null_move_allowed=True)
-                unmake_move(board, m, captured)
+                captured = make_move(search_board, m)
+                val = minimax(search_board, d - 1, loop_alpha, loop_beta, not playing_white, 1, start_t, TIME_LIMIT * 0.90, null_move_allowed=True)
+                unmake_move(search_board, m, captured)
                 
                 if playing_white:
                     if val > t_best_v: t_best_v, t_best_m = val, m
@@ -576,7 +630,7 @@ def get_best_move(board: np.ndarray, playing_white: bool = True) -> Optional[str
     STATS["eval_score"] = best_v_so_far
     STATS["depth_reached"] = completed_depth
     nps = int(STATS["nodes"] / STATS["time_spent"]) if STATS["time_spent"] > 0 else 0
-    pv_str = extract_pv(board, completed_depth, playing_white)
+    pv_str = extract_pv(search_board, completed_depth, playing_white)
 
     lmr_r, lmr_rs = STATS["lmr_reductions"], STATS["lmr_researches"]
     lmr_acc = f"{lmr_rs/lmr_r:.1%}" if lmr_r > 0 else "n/a"
