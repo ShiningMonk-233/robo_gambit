@@ -5,24 +5,28 @@ import platform
 from typing import Optional
 
 # --- 1. Auto-Compile & Load C++ Engine ---
-# Determines the correct shared library extension
-lib_ext = ".dll" if platform.system() == "Windows" else ".so"
+system = platform.system()
+lib_ext = ".dll" if system == "Windows" else ".so"
 lib_path = os.path.abspath(f"./engine{lib_ext}")
 cpp_path = os.path.abspath("./engine.cpp")
 
-# HACKER MOVE: If the judges don't have the .so file, compile it on the fly 
-# using the Jetson's native ARM compiler optimizations.
 if not os.path.exists(lib_path):
-    print("[game.py] Compiling C++ engine for maximum performance...")
-    if platform.system() == "Windows":
-        os.system(f"g++ -O3 -ffast-math -shared -fPIC {cpp_path} -o {lib_path}")
-    else:
-        os.system(f"g++ -O3 -march=native -ffast-math -shared -fPIC {cpp_path} -o {lib_path}")
+    print(f"[game.py] Compiling C++ engine for {system}...")
+    
+    # Enforce C++17 standard to fix Mac 'constexpr' and 'auto' errors
+    if system == "Darwin":  # macOS (Your MacBook)
+        compile_cmd = f"g++ -std=c++17 -O3 -shared -fPIC {cpp_path} -o {lib_path}"
+    elif system == "Windows":
+        compile_cmd = f"g++ -std=c++17 -O3 -shared -fPIC {cpp_path} -o {lib_path}"
+    else:  # Linux (The Jetson Orin)
+        compile_cmd = f"g++ -std=c++17 -O3 -march=native -ffast-math -shared -fPIC {cpp_path} -o {lib_path}"
+        
+    os.system(compile_cmd)
 
-# Load the compiled library into memory
+# Load the compiled shared object library into memory
 try:
     engine_lib = ctypes.CDLL(lib_path)
-    # Match the C++ signature: const char* search_best_move(int* flat_board, bool playing_white, int current_ply)
+    # Match the C++ signature
     engine_lib.search_best_move.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_bool, ctypes.c_int]
     engine_lib.search_best_move.restype = ctypes.c_char_p
 except Exception as e:

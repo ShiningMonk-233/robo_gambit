@@ -1,185 +1,194 @@
 import numpy as np
 import time
-import sys
-import os
 import json
+import os
+import sys
+from datetime import datetime
 
 # --- 1. Load the C++ Engine ---
-print("[Arena] Loading C++ Engine...")
+print("Loading C++ Engine...")
 try:
     import game as cpp_engine
-    print("[Arena] Loaded C++ Engine (game.py) successfully.")
+    print("[+] Loaded C++ Engine (game.py) successfully.")
 except ImportError as e:
-    print(f"[Arena] Failed to load game.py: {e}")
+    print(f"[-] Failed to load game.py: {e}")
     sys.exit(1)
 
-# --- 2. Board & Move Helpers ---
-PIECE_SYMBOLS = {
-    0: ".",
-    1: "♙", 2: "♘", 3: "♗", 4: "♕", 5: "♔",
-    6: "♟", 7: "♞", 8: "♝", 9: "♛", 10: "♚"
-}
-
-W_COLOR = "\033[93m"  
-B_COLOR = "\033[94m"  
-RESET = "\033[0m"
-
-def print_board(board):
-    print("\n   A B C D E F")
-    print("  ------------")
-    for r in range(5, -1, -1):
-        row_str = f"{r + 1} |"
-        for c in range(6):
-            p = board[r][c]
-            sym = PIECE_SYMBOLS.get(p, "?")
-            if 1 <= p <= 5:   sym = f"{W_COLOR}{sym}{RESET}"
-            elif 6 <= p <= 10: sym = f"{B_COLOR}{sym}{RESET}"
-            row_str += f"{sym} "
-        print(row_str)
-    print("  ------------\n")
-
-def apply_move(board, move_str):
+# --- 2. Chess Logic Helpers ---
+def parse_and_apply_move(board: np.ndarray, move_str: str) -> np.ndarray:
     if not move_str or move_str == "NONE":
+        return board
+
+    piece_str, coords = move_str.split(':')
+    promo_piece = None
+    if '=' in coords:
+        coords, promo_str = coords.split('=')
+        promo_piece = int(promo_str)
+    src_str, dst_str = coords.split('->')
+
+    col_map = {'A': 0, 'B': 1, 'C': 2, 'D': 3, 'E': 4, 'F': 5}
+    src_c, src_r = col_map[src_str[0].upper()], int(src_str[1]) - 1
+    dst_c, dst_r = col_map[dst_str[0].upper()], int(dst_str[1]) - 1
+
+    new_board = board.copy()
+    new_board[src_r][src_c] = 0
+    new_board[dst_r][dst_c] = promo_piece if promo_piece is not None else int(piece_str)
+    return new_board
+
+def is_in_check(board: np.ndarray, playing_white: bool) -> bool:
+    """Checks if the current player's King is under attack."""
+    king_piece = 5 if playing_white else 10
+    king_pos = np.where(board == king_piece)
+    
+    # If king was somehow captured (shouldn't happen in valid states)
+    if len(king_pos[0]) == 0: 
         return False
+        
+    r, c = king_pos[0][0], king_pos[1][0]
+    
+    e_pawn, e_knight, e_bishop, e_queen, e_king = (6, 7, 8, 9, 10) if playing_white else (1, 2, 3, 4, 5)
 
-    piece_part, rest = move_str.split(':')
-    piece = int(piece_part)
+    # 1. Pawns (White pawns move +1 row, Black pawns move -1 row)
+    # If we are white, enemies are black, they attack from row r+1
+    pawn_r = r + 1 if playing_white else r - 1
+    for dc in [-1, 1]:
+        nc = c + dc
+        if 0 <= pawn_r < 6 and 0 <= nc < 6:
+            if board[pawn_r][nc] == e_pawn: return True
 
-    promo = None
-    if '=' in rest:
-        path_part, promo_part = rest.split('=')
-        promo = int(promo_part)
-    else:
-        path_part = rest
+    # 2. Knights
+    knight_moves = [(-2,-1), (-2,1), (-1,-2), (-1,2), (1,-2), (1,2), (2,-1), (2,1)]
+    for dr, dc in knight_moves:
+        nr, nc = r + dr, c + dc
+        if 0 <= nr < 6 and 0 <= nc < 6:
+            if board[nr][nc] == e_knight: return True
 
-    src_str, dst_str = path_part.split('->')
+    # 3. Bishops & Queens (Diagonal)
+    for dr, dc in [(-1,-1), (-1,1), (1,-1), (1,1)]:
+        nr, nc = r + dr, c + dc
+        while 0 <= nr < 6 and 0 <= nc < 6:
+            p = board[nr][nc]
+            if p != 0:
+                if p == e_bishop or p == e_queen: return True
+                break
+            nr += dr; nc += dc
 
-    def parse_sq(sq):
-        col = ord(sq[0]) - ord('A')
-        row = int(sq[1]) - 1
-        return row, col
+    # 4. Queens (Orthogonal)
+    for dr, dc in [(-1,0), (1,0), (0,-1), (0,1)]:
+        nr, nc = r + dr, c + dc
+        while 0 <= nr < 6 and 0 <= nc < 6:
+            p = board[nr][nc]
+            if p != 0:
+                if p == e_queen: return True
+                break
+            nr += dr; nc += dc
 
-    sr, sc = parse_sq(src_str)
-    dr, dc = parse_sq(dst_str)
+    # 5. King
+    for dr in [-1, 0, 1]:
+        for dc in [-1, 0, 1]:
+            if dr == 0 and dc == 0: continue
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < 6 and 0 <= nc < 6:
+                if board[nr][nc] == e_king: return True
 
-    board[sr][sc] = 0
-    board[dr][dc] = promo if promo else piece
-    return True
+    return False
 
-
-# --- 3. The Match Configuration ---
-WHITE_NAME = "C++ Engine (White)"
-BLACK_NAME = "C++ Engine (Black)"
-
-# Both sides use the exact same highly optimized C++ function
-WHITE_FUNC = cpp_engine.get_best_move
-BLACK_FUNC = cpp_engine.get_best_move
-
-def run_match():
-    print(f"\n=============================================")
-    print(f" THE ARENA: {WHITE_NAME} vs {BLACK_NAME}")
-    print(f"=============================================")
-
-    # Using the tournament test seed
+# --- 3. The 5-Seed Tournament Loop ---
+def run_self_play_tournament():
     seed_1 = np.array([
-        [2, 3, 4, 5, 3, 2],
-        [1, 1, 1, 1, 1, 1],
-        [0, 0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0, 0],
-        [6, 6, 6, 6, 6, 6],
-        [7, 8, 9,10, 8, 7]
+        [2, 3, 4, 5, 3, 2], [1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0], [6, 6, 6, 6, 6, 6], [7, 8, 9,10, 8, 7]
+    ], dtype=np.int32)
+    
+    seed_2 = np.array([
+        [5, 3, 2, 2, 3, 4], [1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0], [6, 6, 6, 6, 6, 6], [10, 8, 7, 7, 8, 9]
     ], dtype=np.int32)
 
-    board = seed_1.copy()
+    seed_3 = np.array([
+        [4, 2, 5, 3, 3, 2], [1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0], [6, 6, 6, 6, 6, 6], [9, 7, 10, 8, 8, 7]
+    ], dtype=np.int32)
 
-    playing_white = True
-    max_plies = 150
+    seed_4 = np.array([
+        [3, 5, 4, 2, 2, 3], [1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0], [6, 6, 6, 6, 6, 6], [8, 10, 9, 7, 7, 8]
+    ], dtype=np.int32)
+
+    seed_5 = np.array([
+        [2, 4, 3, 3, 5, 2], [1, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0], [6, 6, 6, 6, 6, 6], [7, 9, 8, 8, 10, 7]
+    ], dtype=np.int32)
     
-    white_time_total = 0.0
-    black_time_total = 0.0
+    seeds = [seed_1, seed_2, seed_3, seed_4, seed_5] 
+    os.makedirs("logs", exist_ok=True)
 
-    # --- JSON Logging Setup ---
-    game_log = {
-        "game_id": int(time.time()),
-        "final_result": "*",
-        "moves": []
-    }
+    for i, seed in enumerate(seeds):
+        game_id = i + 1
+        print(f"\n========================================")
+        print(f" MATCH {game_id}: C++ vs C++")
+        print(f"========================================")
 
-    print_board(board)
+        # Clear the python time-management memory so clocks reset
+        if hasattr(cpp_engine, 'GAME_HISTORY'):
+            cpp_engine.GAME_HISTORY.clear()
 
-    final_result = "D" # Default to Draw
+        board = seed.copy()
+        playing_white = True
+        history = []
+        final_result = "1/2-1/2" # Default to draw
 
-    for ply in range(max_plies):
-        turn_name = WHITE_NAME if playing_white else BLACK_NAME
-        turn_func = WHITE_FUNC if playing_white else BLACK_FUNC
-        side_str = "White" if playing_white else "Black"
-        
-        print(f"--- Ply {ply + 1}: {turn_name} is thinking... ---")
-        
-        t0 = time.time()
-        search_board = board.copy()
-        
-        # Request Move
-        move_str = turn_func(search_board, playing_white)
-        
-        t1 = time.time()
-        elapsed = t1 - t0
+        for move_num in range(150): # Max 150 plies
+            side_str = "White" if playing_white else "Black"
+            print(f" M{game_id} | Ply {move_num+1} | {side_str} is thinking... ", end="", flush=True)
 
-        if playing_white:
-            white_time_total += elapsed
+            t0 = time.time()
+            move_str = cpp_engine.get_best_move(board.copy(), playing_white)
+            elapsed = time.time() - t0
+
+            # Checkmate / Stalemate Logic
+            if not move_str or move_str == "NONE":
+                if is_in_check(board, playing_white):
+                    final_result = "0-1" if playing_white else "1-0"
+                    winner = "Black" if playing_white else "White"
+                    print(f"\n [!] CHECKMATE. {winner} wins!")
+                else:
+                    final_result = "1/2-1/2"
+                    print(f"\n [!] STALEMATE. Game drawn.")
+                break
+
+            print(f"played {move_str} in {elapsed:.2f}s")
+            
+            # Apply move to get the new board state
+            board = parse_and_apply_move(board, move_str)
+
+            # Save frame for Visualizer
+            history.append({
+                "move_num": (move_num // 2) + 1,
+                "side": side_str,
+                "move": move_str,
+                "board_state": board.tolist(),
+                "eval": 0.0, "depth": 0, "nodes": 0, "nps": 0,
+                "time_spent": elapsed, "alpha_beta_cutoffs": 0, "principal_variation": "N/A"
+            })
+
+            playing_white = not playing_white
         else:
-            black_time_total += elapsed
+            print(f"\n [!] Max moves reached. Drawn by rule.")
 
-        if not move_str or move_str == "NONE":
-            winner = BLACK_NAME if playing_white else WHITE_NAME
-            final_result = "0-1" if playing_white else "1-0"
-            print(f"\n[!] {turn_name} returned NO MOVE (Checkmate or Stalemate).")
-            print(f"[!] {winner} wins the match!")
-            break
-            
-        print(f"-> {turn_name} plays: {move_str} (Time: {elapsed:.3f}s)")
+        # Dump JSON using the requested filename format
+        log_data = {
+            "game_id": game_id,
+            "final_result": final_result,
+            "moves": history
+        }
         
-        # Apply move to the board
-        success = apply_move(board, move_str)
-        if not success:
-            print(f"[!] CRITICAL ERROR: {turn_name} returned an invalid move format: {move_str}")
-            final_result = "Error"
-            break
-            
-        print_board(board)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"logs/game_{game_id}_{timestamp}.json"
         
-        # Log the move for the visualizer
-        game_log["moves"].append({
-            "move_num": (ply // 2) + 1,
-            "side": side_str,
-            "move": move_str,
-            "board_state": board.tolist(),
-            "eval": 0.0,
-            "depth": 0,
-            "nodes": 0,
-            "nps": 0,
-            "time_spent": elapsed,
-            "alpha_beta_cutoffs": 0,
-            "principal_variation": "N/A"
-        })
-        
-        playing_white = not playing_white
-        time.sleep(0.1)
-        
-    else:
-        print("\n[!] Match ended in a draw (Max move limit reached).")
-        final_result = "1/2-1/2"
-
-    print(f"\n--- Final Time Stats ---")
-    print(f"{WHITE_NAME} Total Think Time: {white_time_total:.2f}s")
-    print(f"{BLACK_NAME} Total Think Time: {black_time_total:.2f}s")
-
-    # --- Save JSON Log ---
-    game_log["final_result"] = final_result
-    log_filename = "cpp_arena_log.json"
-    with open(log_filename, "w") as f:
-        json.dump(game_log, f, indent=4)
-    print(f"\n[+] Match log successfully saved to {log_filename}")
+        with open(filename, 'w') as f:
+            json.dump(log_data, f, indent=4)
+        print(f" [+] Match {game_id} saved to {filename}")
 
 if __name__ == "__main__":
-    run_match()
+    run_self_play_tournament()
