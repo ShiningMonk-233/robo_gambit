@@ -1,4 +1,4 @@
-"""
+""" 
 RoboGambit 2025-26 — Task 1: Autonomous Game Engine
 Organised by Aries and Robotics Club, IIT Delhi
 
